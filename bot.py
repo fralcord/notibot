@@ -25,17 +25,20 @@ CONSULTAS = [
         "nombre": "Gobierno Regional de Los Lagos",
         "q": '("Gobierno Regional de Los Lagos" OR "Gobierno Regional Los Lagos" '
              'OR "GORE Los Lagos" OR "GORE de Los Lagos") when:2d',
+        "bing": '("Gobierno Regional de Los Lagos" OR "GORE Los Lagos")',
         "filtro": None,
     },
     {
         "nombre": "Consejo Regional (CORE)",
         "q": '("Consejo Regional de Los Lagos" OR "CORE Los Lagos" '
              'OR "consejeros regionales" "Los Lagos" OR "consejero regional" "Los Lagos") when:2d',
+        "bing": '("Consejo Regional de Los Lagos" OR "consejeros regionales" "Los Lagos")',
         "filtro": None,
     },
     {
         "nombre": "Gobernador Regional",
         "q": '"gobernador regional" "Los Lagos" when:2d',
+        "bing": '"gobernador regional" "Los Lagos"',
         "filtro": None,
     },
     {
@@ -43,6 +46,7 @@ CONSULTAS = [
         "q": '("FNDR" OR "Fondo Nacional de Desarrollo Regional" OR "6% FNDR" '
              'OR "Fondo Comunidad" OR "Circular 33" OR "Anteproyecto Regional de Inversiones") '
              '"Los Lagos" when:3d',
+        "bing": '("FNDR" OR "Fondo Nacional de Desarrollo Regional" OR "Fondo Comunidad") "Los Lagos"',
         "filtro": None,
     },
     {
@@ -53,6 +57,21 @@ CONSULTAS = [
                    "palena", "castro", "puerto varas", "ancud", "quellon", "chaiten"],
     },
 ]
+
+# RSS directos de medios regionales (verificados). Son feeds generales, por eso
+# se filtran por palabras clave (sin tildes, minúsculas) en título y resumen.
+# Para agregar otro medio basta una línea nueva en esta lista.
+FEEDS_DIRECTOS = [
+    {"fuente": "El Insular", "url": "https://elinsular.cl/feed/"},
+    {"fuente": "Soy de Osorno", "url": "https://soydeosorno.cl/feed/"},
+]
+FILTRO_DIRECTOS = [
+    "gobierno regional", "gore", "consejo regional", "consejero regional",
+    "consejeros regionales", "gobernador regional", "gobernadora regional",
+    "fndr", "fondo nacional de desarrollo regional", "fondo comunidad",
+    "circular 33", "subdere", "inversion publica", "inversion regional",
+]
+NOMBRE_DIRECTOS = "Medios regionales"
 
 ARCHIVO_HISTORIAL = "historial.txt"
 DIAS_HISTORIAL = 90          # entradas más antiguas se podan
@@ -177,16 +196,43 @@ def _texto(item, etiqueta):
     return el.text.strip() if el is not None and el.text else ""
 
 
+def _fuente_namespaced(item):
+    """Bing usa <News:Source>; busca cualquier etiqueta que termine en 'Source'."""
+    for el in item:
+        if el.tag.lower().endswith("source") and el.text:
+            return el.text.strip()
+    return ""
+
+
+def url_real(enlace):
+    """Los enlaces de Bing News pasan por apiclick.aspx; extrae la URL original."""
+    if "bing.com/news/apiclick" in enlace:
+        q = urllib.parse.parse_qs(urllib.parse.urlparse(enlace).query)
+        if q.get("url"):
+            return q["url"][0]
+    return enlace
+
+
+def dominio(enlace):
+    d = urllib.parse.urlparse(enlace).netloc.lower()
+    return d[4:] if d.startswith("www.") else d
+
+
 def parsear_feed(contenido):
     """Convierte el RSS en una lista de dicts, ordenada de más reciente a más antigua."""
     raiz = ET.fromstring(contenido)
     noticias = []
     for item in raiz.findall(".//item"):
         titulo_completo = _texto(item, "title") or "Sin título"
-        enlace = _texto(item, "link")
+        enlace = url_real(_texto(item, "link"))
         guid = _texto(item, "guid") or enlace
+        if "bing.com/news" in _texto(item, "link"):
+            guid = enlace  # estable aunque cambie el redirector de Bing
         titular, fuente = separar_titulo_fuente(titulo_completo)
-        fuente = _texto(item, "source") or fuente
+        fuente = _texto(item, "source") or _fuente_namespaced(item) or fuente
+        if not fuente or fuente.lower() == "chile":  # Bing a veces entrega solo el país
+            fuente = dominio(enlace)
+        descripcion = re.sub(r"<[^>]+>", " ", html.unescape(_texto(item, "description")))
         try:
             fecha = parsedate_to_datetime(_texto(item, "pubDate"))
             if fecha.tzinfo is None:
@@ -197,6 +243,7 @@ def parsear_feed(contenido):
             "titulo": titular,
             "titulo_completo": titulo_completo,
             "fuente": fuente,
+            "descripcion": descripcion[:400],
             "enlace": enlace,
             "guid": guid,
             "fecha": fecha,
@@ -207,9 +254,17 @@ def parsear_feed(contenido):
     return noticias
 
 
-def descargar_feed(consulta):
+def url_google(consulta):
     q = urllib.parse.quote(consulta)
-    url = f"https://news.google.com/rss/search?q={q}&hl=es-419&gl=CL&ceid=CL:es-419"
+    return f"https://news.google.com/rss/search?q={q}&hl=es-419&gl=CL&ceid=CL:es-419"
+
+
+def url_bing(consulta):
+    q = urllib.parse.quote_plus(consulta)
+    return f"https://www.bing.com/news/search?q={q}&format=rss&cc=CL&setlang=es"
+
+
+def descargar_feed(url):
     for intento in range(3):
         try:
             r = requests.get(url, headers=HEADERS, timeout=15)
@@ -225,7 +280,8 @@ def descargar_feed(consulta):
 def pasa_filtro(noticia, filtro):
     if not filtro:
         return True
-    texto = normalizar(noticia["titulo"] + " " + noticia["fuente"])
+    texto = normalizar(noticia["titulo"] + " " + noticia["fuente"] + " "
+                       + noticia.get("descripcion", ""))
     return any(p in texto for p in filtro)
 
 
@@ -250,6 +306,36 @@ def seleccionar_nuevas(noticias, historial, filtro, titulos_vistos):
     return nuevas
 
 
+def obtener_noticias(urls):
+    """Descarga y une varios feeds; ignora los que fallan. Devuelve lista ordenada."""
+    todas = []
+    for url in urls:
+        contenido = descargar_feed(url)
+        if contenido is None:
+            print(f"[ERROR] Sin respuesta de: {url[:80]}")
+            continue
+        try:
+            todas.extend(parsear_feed(contenido))
+        except ET.ParseError as e:
+            print(f"[ERROR] Feed inválido ({url[:80]}): {e}")
+    todas.sort(key=lambda n: n["fecha"] or datetime.min.replace(tzinfo=timezone.utc),
+               reverse=True)
+    return todas
+
+
+def grupos_de_busqueda():
+    """[(nombre, [urls], filtro)] a partir de la configuración."""
+    grupos = []
+    for cfg in CONSULTAS:
+        urls = [url_google(cfg["q"])]
+        if cfg.get("bing"):
+            urls.append(url_bing(cfg["bing"]))
+        grupos.append((cfg["nombre"], urls, cfg["filtro"]))
+    if FEEDS_DIRECTOS:
+        grupos.append((NOMBRE_DIRECTOS, [f["url"] for f in FEEDS_DIRECTOS], FILTRO_DIRECTOS))
+    return grupos
+
+
 def main():
     print("Iniciando revisión de noticias regionales...")
     historial = cargar_historial()
@@ -257,33 +343,24 @@ def main():
     titulos_vistos = []
     enviadas = 0
 
-    for i, cfg in enumerate(CONSULTAS):
+    for i, (nombre, urls, filtro) in enumerate(grupos_de_busqueda()):
         if i:
             time.sleep(PAUSA_ENTRE_CONSULTAS)
-        print(f"Consultando: {cfg['nombre']}")
-        contenido = descargar_feed(cfg["q"])
-        if contenido is None:
-            print(f"[ERROR] Sin respuesta para: {cfg['nombre']}")
-            continue
-        try:
-            noticias = parsear_feed(contenido)
-        except ET.ParseError as e:
-            print(f"[ERROR] Feed inválido para '{cfg['nombre']}': {e}")
-            continue
-
-        nuevas = seleccionar_nuevas(noticias, historial, cfg["filtro"], titulos_vistos)
+        print(f"Consultando: {nombre}")
+        noticias = obtener_noticias(urls)
+        nuevas = seleccionar_nuevas(noticias, historial, filtro, titulos_vistos)
         if not nuevas:
-            print(f"Sin novedades nuevas para: {cfg['nombre']}")
+            print(f"Sin novedades nuevas para: {nombre}")
             continue
 
         # Lo que excede el máximo no se marca: saldrá en la próxima ejecución.
-        for texto, incluidas in armar_mensajes(cfg["nombre"], nuevas[:MAX_POR_MENSAJE]):
+        for texto, incluidas in armar_mensajes(nombre, nuevas[:MAX_POR_MENSAJE]):
             if enviar_telegram(texto):
                 for n in incluidas:
                     historial[n["guid"]] = hoy
                     historial[clave_titulo(n["titulo_completo"])] = hoy
                 enviadas += len(incluidas)
-                print(f"Enviadas {len(incluidas)} noticias de: {cfg['nombre']}")
+                print(f"Enviadas {len(incluidas)} noticias de: {nombre}")
             # Si falla el envío, no se guardan: se reintentan en la próxima ejecución.
 
     guardar_historial(historial)

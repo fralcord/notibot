@@ -64,5 +64,36 @@ class TestBot(unittest.TestCase):
         self.assertNotIn("x", h2)  # podado por antigüedad
 
 
+class TestFuentesNuevas(unittest.TestCase):
+    def test_bing_url_real_fuente_y_pais(self):
+        xml = (b'<rss xmlns:News="https://www.bing.com/news/search"><channel>'
+               b'<item><title>GORE Los Lagos aprueba fondos</title>'
+               b'<link>http://www.bing.com/news/apiclick.aspx?ref=x&amp;url=https%3a%2f%2fwww.biobiochile.cl%2fnoticias%2fa&amp;c=1</link>'
+               b'<pubDate>Sun, 29 Nov 2026 10:00:00 GMT</pubDate><News:Source>Chile</News:Source></item>'
+               b'<item><title>Otra</title><link>http://www.bing.com/news/apiclick.aspx?url=https%3a%2f%2felinsular.cl%2fb</link>'
+               b'<pubDate>Sun, 29 Nov 2026 09:00:00 GMT</pubDate><News:Source>Periodico El Insular</News:Source></item>'
+               b'</channel></rss>')
+        n = bot.parsear_feed(xml)
+        self.assertEqual(n[0]["enlace"], "https://www.biobiochile.cl/noticias/a")
+        self.assertEqual(n[0]["fuente"], "biobiochile.cl")  # "Chile" se reemplaza por dominio
+        self.assertEqual(n[1]["fuente"], "Periodico El Insular")
+
+    def test_feed_directo_filtra_por_descripcion(self):
+        xml = (b'<rss><channel>'
+               b'<item><title>Obras en la costanera</title><link>l1</link><guid>g1</guid>'
+               b'<pubDate>Sun, 29 Nov 2026 10:00:00 GMT</pubDate>'
+               b'<description>&lt;p&gt;Financiadas por el Gobierno Regional con recursos FNDR&lt;/p&gt;</description></item>'
+               b'<item><title>Partido de f\xc3\xbatbol</title><link>l2</link><guid>g2</guid>'
+               b'<pubDate>Sun, 29 Nov 2026 10:00:00 GMT</pubDate><description>Resultado</description></item>'
+               b'</channel></rss>')
+        n = bot.seleccionar_nuevas(bot.parsear_feed(xml), {}, bot.FILTRO_DIRECTOS, [])
+        self.assertEqual([x["guid"] for x in n], ["g1"])
+
+    def test_grupos_incluyen_bing_y_directos(self):
+        g = bot.grupos_de_busqueda()
+        self.assertEqual(g[-1][0], bot.NOMBRE_DIRECTOS)
+        self.assertTrue(any("bing.com" in u for _, urls, _ in g for u in urls))
+
+
 if __name__ == "__main__":
     unittest.main()
