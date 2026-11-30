@@ -2,9 +2,9 @@ name: Bot Seguimiento de Noticias
 
 on:
   schedule:
-    # Se ejecuta cada 2 horas (puedes ajustar el cron como prefieras)
+    # Cada 2 horas (UTC) al minuto 17: evitar el minuto 0 reduce los retrasos de GitHub
     # Formato: min hora dia mes dia_semana
-    - cron: '0 */2 * * *'
+    - cron: '17 */2 * * *'
   workflow_dispatch: # Permite ejecutarlo manualmente desde GitHub
 
 # Evita que dos ejecuciones simultáneas choquen al hacer push del historial
