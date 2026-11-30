@@ -1,123 +1,371 @@
+import difflib
+import html
 import os
+import re
+import time
+import unicodedata
 import urllib.parse
 import xml.etree.ElementTree as ET
+from datetime import datetime, timedelta, timezone
+from email.utils import parsedate_to_datetime
+from zoneinfo import ZoneInfo
+
 import requests
 
 # ================= CONFIGURACIÓN =================
 TELEGRAM_TOKEN = os.getenv("TELEGRAM_TOKEN")
 CHAT_ID = os.getenv("CHAT_ID")
 
-# Modifica o agrega los términos específicos de tu región
-TEMAS_DE_INTERES = [
-    "Gobierno Regional Los Lagos",
-    "GORE Los Lagos",
-    "Gobierno Regional Los Lagos",
-    "GORE de Los Lagos",
-    "Consejo Regional de Los Lagos",
-    "CORE Los Lagos",
-    "FNDR Los Lagos",    
+# Cada consulta usa operadores de Google News:
+#   "frase exacta", OR, -exclusión, when:Nd (antigüedad máxima)
+# "filtro": palabras (sin tildes, minúsculas) de las cuales al menos una debe
+# aparecer en el título o la fuente; None = sin filtro.
+CONSULTAS = [
+    {
+        "nombre": "Gobierno Regional de Los Lagos",
+        "q": '("Gobierno Regional de Los Lagos" OR "Gobierno Regional Los Lagos" '
+             'OR "GORE Los Lagos" OR "GORE de Los Lagos") when:2d',
+        "bing": '("Gobierno Regional de Los Lagos" OR "GORE Los Lagos")',
+        "filtro": None,
+    },
+    {
+        "nombre": "Consejo Regional (CORE)",
+        "q": '("Consejo Regional de Los Lagos" OR "CORE Los Lagos" '
+             'OR "consejeros regionales" "Los Lagos" OR "consejero regional" "Los Lagos") when:2d',
+        "bing": '("Consejo Regional de Los Lagos" OR "consejeros regionales" "Los Lagos")',
+        "filtro": None,
+    },
+    {
+        "nombre": "Gobernador Regional",
+        "q": '"gobernador regional" "Los Lagos" when:2d',
+        "bing": '"gobernador regional" "Los Lagos"',
+        "filtro": None,
+    },
+    {
+        "nombre": "Inversión regional (FNDR)",
+        "q": '("FNDR" OR "Fondo Nacional de Desarrollo Regional" OR "6% FNDR" '
+             'OR "Fondo Comunidad" OR "Circular 33" OR "Anteproyecto Regional de Inversiones") '
+             '"Los Lagos" when:3d',
+        "bing": '("FNDR" OR "Fondo Nacional de Desarrollo Regional" OR "Fondo Comunidad") "Los Lagos"',
+        "filtro": None,
+    },
+    {
+        "nombre": "Inversión pública y Subdere",
+        "q": '("inversión pública" OR "Subdere" OR "Dipres") "Los Lagos" when:3d',
+        # Consulta amplia: exigir que el titular sea de la región.
+        "filtro": ["los lagos", "puerto montt", "osorno", "chiloe", "llanquihue",
+                   "palena", "castro", "puerto varas", "ancud", "quellon", "chaiten"],
+    },
 ]
 
+# RSS directos de medios regionales (verificados). Son feeds generales, por eso
+# se filtran por palabras clave (sin tildes, minúsculas) en título y resumen.
+# Para agregar otro medio basta una línea nueva en esta lista.
+FEEDS_DIRECTOS = [
+    {"fuente": "El Insular", "url": "https://elinsular.cl/feed/"},
+    {"fuente": "Soy de Osorno", "url": "https://soydeosorno.cl/feed/"},
+]
+FILTRO_DIRECTOS = [
+    "gobierno regional", "gore", "consejo regional", "consejero regional",
+    "consejeros regionales", "gobernador regional", "gobernadora regional",
+    "fndr", "fondo nacional de desarrollo regional", "fondo comunidad",
+    "circular 33", "subdere", "inversion publica", "inversion regional",
+]
+NOMBRE_DIRECTOS = "Medios regionales"
+
 ARCHIVO_HISTORIAL = "historial.txt"
+DIAS_HISTORIAL = 90          # entradas más antiguas se podan
+MAX_ANTIGUEDAD_DIAS = 3      # ignora noticias más viejas que esto
+MAX_POR_MENSAJE = 8          # noticias por mensaje (el resto sale en la próxima ejecución)
+UMBRAL_SIMILITUD = 0.82      # títulos parecidos se consideran la misma noticia
+PAUSA_ENTRE_CONSULTAS = 1.5  # segundos
+TZ = ZoneInfo("America/Santiago")
+LIMITE_TELEGRAM = 4096
+HEADERS = {
+    "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+                  "(KHTML, like Gecko) Chrome/115.0.0.0 Safari/537.36"
+}
 # =================================================
 
+
+# ---------- Utilidades ----------
+def normalizar(texto):
+    """Minúsculas, sin tildes ni signos, para comparar títulos."""
+    texto = unicodedata.normalize("NFKD", texto.lower())
+    texto = "".join(c for c in texto if not unicodedata.combining(c))
+    return re.sub(r"[^a-z0-9 ]+", " ", texto).strip()
+
+
+def separar_titulo_fuente(titulo):
+    """Google News entrega 'Titular - Medio'. Devuelve (titular, medio)."""
+    if " - " in titulo:
+        t, m = titulo.rsplit(" - ", 1)
+        return t.strip(), m.strip()
+    return titulo.strip(), ""
+
+
+def clave_titulo(titulo):
+    return "t:" + normalizar(separar_titulo_fuente(titulo)[0])[:120]
+
+
+# ---------- Historial ----------
 def cargar_historial():
-    """Carga los IDs de las noticias enviadas anteriormente."""
+    """Devuelve {clave: fecha_iso}. Acepta el formato antiguo (solo la clave)."""
+    historial = {}
     if not os.path.exists(ARCHIVO_HISTORIAL):
-        return set()
-    with open(ARCHIVO_HISTORIAL, "r") as f:
-        return set(line.strip() for line in f)
+        return historial
+    hoy = datetime.now(timezone.utc).date().isoformat()
+    with open(ARCHIVO_HISTORIAL, "r", encoding="utf-8") as f:
+        for linea in f:
+            linea = linea.rstrip("\n")
+            if not linea.strip():
+                continue
+            clave, _, fecha = linea.partition("\t")
+            historial[clave.strip()] = fecha.strip() or hoy
+    return historial
 
-def guardar_historial(nuevos_ids):
-    """Guarda los nuevos IDs al final del archivo."""
-    with open(ARCHIVO_HISTORIAL, "a") as f:
-        for gid in nuevos_ids:
-            f.write(f"{gid}\n")
 
+def guardar_historial(historial):
+    """Reescribe el historial podando entradas de más de DIAS_HISTORIAL días."""
+    limite = (datetime.now(timezone.utc) - timedelta(days=DIAS_HISTORIAL)).date().isoformat()
+    with open(ARCHIVO_HISTORIAL, "w", encoding="utf-8") as f:
+        for clave, fecha in historial.items():
+            if fecha >= limite:
+                f.write(f"{clave}\t{fecha}\n")
+
+
+# ---------- Telegram ----------
 def enviar_telegram(mensaje):
-    """Envía un mensaje de texto a Telegram."""
+    """Envía un mensaje HTML a Telegram. Reintenta una vez ante 429."""
     if not TELEGRAM_TOKEN or not CHAT_ID:
         print("[ERROR] Credenciales de Telegram no configuradas.")
         return False
-        
+
     url = f"https://api.telegram.org/bot{TELEGRAM_TOKEN}/sendMessage"
     payload = {
         "chat_id": CHAT_ID,
         "text": mensaje,
-        "parse_mode": "Markdown",
-        "disable_web_page_preview": False,
+        "parse_mode": "HTML",
+        "disable_web_page_preview": True,
     }
-    try:
-        response = requests.post(url, json=payload, timeout=10)
-        if response.status_code != 200:
-            print(f"[ERROR Telegram] Código: {response.status_code} - Respuesta: {response.text}")
+    for intento in range(2):
+        try:
+            r = requests.post(url, json=payload, timeout=15)
+        except requests.RequestException as e:
+            print(f"[ERROR] Conexión con Telegram: {e}")
             return False
-        return True
-    except requests.RequestException as e:
-        print(f"[ERROR] Conexión con Telegram: {e}")
+        if r.status_code == 200:
+            return True
+        if r.status_code == 429 and intento == 0:
+            espera = r.json().get("parameters", {}).get("retry_after", 5)
+            time.sleep(min(espera, 30))
+            continue
+        print(f"[ERROR Telegram] Código: {r.status_code} - Respuesta: {r.text}")
         return False
+    return False
 
-def buscar_noticias_rss(tema, historial):
-    """Consulta el feed RSS enfocado en Chile (gl=CL) y filtra repetidas."""
-    tema_enc = urllib.parse.quote(tema)
-    # gl=CL y ceid=CL:es-419 filtran resultados para Chile
-    url_rss = f"https://news.google.com/rss/search?q={tema_enc}&hl=es-419&gl=CL&ceid=CL:es-419"
-    headers = {
-        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/115.0.0.0 Safari/537.36"
-    }
 
-    nuevas_noticias = []
-    nuevos_ids = []
+def formatear_item(n):
+    titulo = html.escape(n["titulo"])
+    meta = " · ".join(p for p in (n["fuente"], n["fecha_txt"]) if p)
+    meta = f" <i>({html.escape(meta)})</i>" if meta else ""
+    enlace = html.escape(n["enlace"], quote=True)
+    return f'🔹 {titulo}{meta}\n🔗 <a href="{enlace}">Leer nota</a>\n\n'
 
-    try:
-        respuesta = requests.get(url_rss, headers=headers, timeout=10)
-        if respuesta.status_code != 200:
-            print(f"[AVISO] Código HTTP {respuesta.status_code} al consultar: {tema}")
-            return nuevas_noticias, nuevos_ids
 
-        raiz = ET.fromstring(respuesta.content)
-        
-        # Filtra las 4 más recientes por tema
-        for item in raiz.findall(".//item")[:4]:
-            titulo = item.find("title").text if item.find("title") is not None else "Sin título"
-            link = item.find("link").text if item.find("link") is not None else ""
-            guid = item.find("guid").text if item.find("guid") is not None else link
+def armar_mensajes(nombre, noticias):
+    """Agrupa noticias en mensajes que respetan el límite de Telegram.
+    Devuelve [(texto, [noticias_incluidas])]."""
+    cabecera = f"🏛️ <b>NOVEDADES: {html.escape(nombre.upper())}</b>\n\n"
+    mensajes, texto, incluidas = [], cabecera, []
+    for n in noticias:
+        item = formatear_item(n)
+        if incluidas and len(texto) + len(item) > LIMITE_TELEGRAM:
+            mensajes.append((texto, incluidas))
+            texto, incluidas = cabecera, []
+        texto += item
+        incluidas.append(n)
+    if incluidas:
+        mensajes.append((texto, incluidas))
+    return mensajes
 
-            if guid not in historial:
-                nuevas_noticias.append({"titulo": titulo, "enlace": link})
-                nuevos_ids.append(guid)
-                historial.add(guid)
 
-        return nuevas_noticias, nuevos_ids
-    except Exception as e:
-        print(f"[ERROR] Procesando '{tema}': {e}")
-        return [], []
+# ---------- Búsqueda ----------
+def _texto(item, etiqueta):
+    el = item.find(etiqueta)
+    return el.text.strip() if el is not None and el.text else ""
+
+
+def _fuente_namespaced(item):
+    """Bing usa <News:Source>; busca cualquier etiqueta que termine en 'Source'."""
+    for el in item:
+        if el.tag.lower().endswith("source") and el.text:
+            return el.text.strip()
+    return ""
+
+
+def url_real(enlace):
+    """Los enlaces de Bing News pasan por apiclick.aspx; extrae la URL original."""
+    if "bing.com/news/apiclick" in enlace:
+        q = urllib.parse.parse_qs(urllib.parse.urlparse(enlace).query)
+        if q.get("url"):
+            return q["url"][0]
+    return enlace
+
+
+def dominio(enlace):
+    d = urllib.parse.urlparse(enlace).netloc.lower()
+    return d[4:] if d.startswith("www.") else d
+
+
+def parsear_feed(contenido):
+    """Convierte el RSS en una lista de dicts, ordenada de más reciente a más antigua."""
+    raiz = ET.fromstring(contenido)
+    noticias = []
+    for item in raiz.findall(".//item"):
+        titulo_completo = _texto(item, "title") or "Sin título"
+        enlace = url_real(_texto(item, "link"))
+        guid = _texto(item, "guid") or enlace
+        if "bing.com/news" in _texto(item, "link"):
+            guid = enlace  # estable aunque cambie el redirector de Bing
+        titular, fuente = separar_titulo_fuente(titulo_completo)
+        fuente = _texto(item, "source") or _fuente_namespaced(item) or fuente
+        if not fuente or fuente.lower() == "chile":  # Bing a veces entrega solo el país
+            fuente = dominio(enlace)
+        descripcion = re.sub(r"<[^>]+>", " ", html.unescape(_texto(item, "description")))
+        try:
+            fecha = parsedate_to_datetime(_texto(item, "pubDate"))
+            if fecha.tzinfo is None:
+                fecha = fecha.replace(tzinfo=timezone.utc)
+        except (TypeError, ValueError):
+            fecha = None
+        noticias.append({
+            "titulo": titular,
+            "titulo_completo": titulo_completo,
+            "fuente": fuente,
+            "descripcion": descripcion[:400],
+            "enlace": enlace,
+            "guid": guid,
+            "fecha": fecha,
+            "fecha_txt": fecha.astimezone(TZ).strftime("%d/%m %H:%M") if fecha else "",
+        })
+    noticias.sort(key=lambda n: n["fecha"] or datetime.min.replace(tzinfo=timezone.utc),
+                  reverse=True)
+    return noticias
+
+
+def url_google(consulta):
+    q = urllib.parse.quote(consulta)
+    return f"https://news.google.com/rss/search?q={q}&hl=es-419&gl=CL&ceid=CL:es-419"
+
+
+def url_bing(consulta):
+    q = urllib.parse.quote_plus(consulta)
+    return f"https://www.bing.com/news/search?q={q}&format=rss&cc=CL&setlang=es"
+
+
+def descargar_feed(url):
+    for intento in range(3):
+        try:
+            r = requests.get(url, headers=HEADERS, timeout=15)
+            if r.status_code == 200:
+                return r.content
+            print(f"[AVISO] HTTP {r.status_code} (intento {intento + 1}/3)")
+        except requests.RequestException as e:
+            print(f"[AVISO] {e} (intento {intento + 1}/3)")
+        time.sleep(2 * (intento + 1))
+    return None
+
+
+def pasa_filtro(noticia, filtro):
+    if not filtro:
+        return True
+    texto = normalizar(noticia["titulo"] + " " + noticia["fuente"] + " "
+                       + noticia.get("descripcion", ""))
+    return any(p in texto for p in filtro)
+
+
+def seleccionar_nuevas(noticias, historial, filtro, titulos_vistos):
+    """Filtra por antigüedad, relevancia, historial y duplicados entre medios.
+    titulos_vistos: lista de títulos normalizados ya aceptados en esta ejecución."""
+    limite = datetime.now(timezone.utc) - timedelta(days=MAX_ANTIGUEDAD_DIAS)
+    nuevas = []
+    for n in noticias:
+        if n["fecha"] and n["fecha"] < limite:
+            continue
+        if n["guid"] in historial or clave_titulo(n["titulo_completo"]) in historial:
+            continue
+        if not pasa_filtro(n, filtro):
+            continue
+        norm = normalizar(n["titulo"])
+        if any(difflib.SequenceMatcher(None, norm, v).ratio() >= UMBRAL_SIMILITUD
+               for v in titulos_vistos):
+            continue
+        titulos_vistos.append(norm)
+        nuevas.append(n)
+    return nuevas
+
+
+def obtener_noticias(urls):
+    """Descarga y une varios feeds; ignora los que fallan. Devuelve lista ordenada."""
+    todas = []
+    for url in urls:
+        contenido = descargar_feed(url)
+        if contenido is None:
+            print(f"[ERROR] Sin respuesta de: {url[:80]}")
+            continue
+        try:
+            todas.extend(parsear_feed(contenido))
+        except ET.ParseError as e:
+            print(f"[ERROR] Feed inválido ({url[:80]}): {e}")
+    todas.sort(key=lambda n: n["fecha"] or datetime.min.replace(tzinfo=timezone.utc),
+               reverse=True)
+    return todas
+
+
+def grupos_de_busqueda():
+    """[(nombre, [urls], filtro)] a partir de la configuración."""
+    grupos = []
+    for cfg in CONSULTAS:
+        urls = [url_google(cfg["q"])]
+        if cfg.get("bing"):
+            urls.append(url_bing(cfg["bing"]))
+        grupos.append((cfg["nombre"], urls, cfg["filtro"]))
+    if FEEDS_DIRECTOS:
+        grupos.append((NOMBRE_DIRECTOS, [f["url"] for f in FEEDS_DIRECTOS], FILTRO_DIRECTOS))
+    return grupos
+
 
 def main():
     print("Iniciando revisión de noticias regionales...")
     historial = cargar_historial()
-    ids_a_guardar = []
+    hoy = datetime.now(timezone.utc).date().isoformat()
+    titulos_vistos = []
+    enviadas = 0
 
-    for tema in TEMAS_DE_INTERES:
-        print(f"Consultando: {tema}")
-        noticias, nuevos_ids = buscar_noticias_rss(tema, historial)
-        
-        if noticias:
-            ids_a_guardar.extend(nuevos_ids)
-            mensaje = f"🏛️ *NOVEDADES: {tema.upper()}*\n\n"
-            for item in noticias:
-                titulo_limpio = item["titulo"].rsplit(" - ", 1)[0]
-                mensaje += f"🔹 {titulo_limpio}\n🔗 [Leer nota]({item['enlace']})\n\n"
-            
-            enviado = enviar_telegram(mensaje)
-            if enviado:
-                print(f"Mensaje enviado con éxito para: {tema}")
-        else:
-            print(f"Sin novedades nuevas para: {tema}")
+    for i, (nombre, urls, filtro) in enumerate(grupos_de_busqueda()):
+        if i:
+            time.sleep(PAUSA_ENTRE_CONSULTAS)
+        print(f"Consultando: {nombre}")
+        noticias = obtener_noticias(urls)
+        nuevas = seleccionar_nuevas(noticias, historial, filtro, titulos_vistos)
+        if not nuevas:
+            print(f"Sin novedades nuevas para: {nombre}")
+            continue
 
-    if ids_a_guardar:
-        guardar_historial(ids_a_guardar)
-        print(f"Se guardaron {len(ids_a_guardar)} noticias en historial.txt.")
+        # Lo que excede el máximo no se marca: saldrá en la próxima ejecución.
+        for texto, incluidas in armar_mensajes(nombre, nuevas[:MAX_POR_MENSAJE]):
+            if enviar_telegram(texto):
+                for n in incluidas:
+                    historial[n["guid"]] = hoy
+                    historial[clave_titulo(n["titulo_completo"])] = hoy
+                enviadas += len(incluidas)
+                print(f"Enviadas {len(incluidas)} noticias de: {nombre}")
+            # Si falla el envío, no se guardan: se reintentan en la próxima ejecución.
+
+    guardar_historial(historial)
+    print(f"Listo. Noticias enviadas: {enviadas}. Historial: {len(historial)} entradas.")
+
 
 if __name__ == "__main__":
     main()

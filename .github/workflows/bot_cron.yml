@@ -2,14 +2,20 @@ name: Bot Seguimiento de Noticias
 
 on:
   schedule:
-    # Se ejecuta cada 2 horas (puedes ajustar el cron como prefieras)
+    # Cada 2 horas (UTC) al minuto 17: evitar el minuto 0 reduce los retrasos de GitHub
     # Formato: min hora dia mes dia_semana
-    - cron: '0 */2 * * *'
+    - cron: '17 */2 * * *'
   workflow_dispatch: # Permite ejecutarlo manualmente desde GitHub
+
+# Evita que dos ejecuciones simultáneas choquen al hacer push del historial
+concurrency:
+  group: notibot
+  cancel-in-progress: false
 
 jobs:
   run-bot:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     
     # Necesitamos permisos de escritura para hacer commit del historial
     permissions:
@@ -39,6 +45,11 @@ jobs:
         run: |
           git config --global user.name 'github-actions[bot]'
           git config --global user.email 'github-actions[bot]@users.noreply.github.com'
-          git add historial.txt || true
-          git commit -m "Actualizar historial de noticias [skip ci]" || echo "No hay cambios en el historial"
-          git push
+          git add historial.txt
+          if git diff --cached --quiet; then
+            echo "No hay cambios en el historial"
+          else
+            git commit -m "Actualizar historial de noticias [skip ci]"
+            git pull --rebase origin "${GITHUB_REF_NAME}"
+            git push
+          fi
