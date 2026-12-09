@@ -1,11 +1,16 @@
 name: Bot Seguimiento de Noticias
 
 on:
+  # DISPARO PRINCIPAL: un activador por tiempo de Google Apps Script llama cada
+  # 2 horas a la API de GitHub (workflow_dispatch) con un fine-grained token
+  # (permiso Actions: Read and write, solo este repo).
+  # Motivo: GitHub no garantiza los `schedule` en repos gratuitos; en la práctica
+  # corría 1 a 4 veces al día en vez de 12, a horas aleatorias.
   schedule:
-    # Cada 2 horas (UTC) al minuto 17: evitar el minuto 0 reduce los retrasos de GitHub
+    # RESPALDO: cada 2 horas (UTC) al minuto 17, por si falla el disparo externo.
     # Formato: min hora dia mes dia_semana
     - cron: '17 */2 * * *'
-  workflow_dispatch: # Permite ejecutarlo manualmente desde GitHub
+  workflow_dispatch: # Disparo desde Apps Script o manual desde GitHub
 
 # Evita que dos ejecuciones simultáneas choquen al hacer push del historial
 concurrency:
