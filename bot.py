@@ -73,6 +73,31 @@ FILTRO_DIRECTOS = [
 ]
 NOMBRE_DIRECTOS = "Medios regionales"
 
+# ---- Filtro regional (se aplica a todos los grupos) ----
+# Palabras que confirman que la nota es de Los Lagos (sin tildes, minúsculas).
+MARCADORES_LOS_LAGOS = [
+    "los lagos", "puerto montt", "osorno", "rahue", "chiloe", "llanquihue", "palena",
+    "castro", "ancud", "quellon", "chaiten", "puerto varas", "frutillar", "calbuco",
+    "maullin", "fresia", "purranque", "san juan de la costa", "hualaihue",
+    "futaleufu", "cochamo", "dalcahue", "quinchao", "achao", "puqueldon",
+    "curaco de velez", "queilen", "chonchi", "quemchi", "los muermos",
+    "puerto octay", "puyehue", "entre lagos", "contao", "alejandro santana",
+]
+# Si el titular o el medio nombran otra región (o su gobernador) y no hay ningún
+# marcador de Los Lagos, la nota se descarta. Se comparan palabras completas.
+OTRAS_REGIONES = [
+    "arica", "parinacota", "tarapaca", "iquique", "antofagasta", "calama",
+    "atacama", "copiapo", "coquimbo", "la serena", "valparaiso", "vina del mar",
+    "region metropolitana", "o higgins", "rancagua", "maule", "talca", "nuble",
+    "biobio", "bio bio", "concepcion", "araucania", "temuco", "los rios",
+    "valdivia", "lanco", "panguipulli", "aysen", "coyhaique", "magallanes",
+    "punta arenas", "orrego", "mundaca", "giacaman", "saffirio", "cuvertino",
+    "crisostomo", "jorge flies", "marcelo santana", "alvarez salamanca",
+]
+# Bing ignora a menudo las comillas: sus resultados deben nombrar la región o
+# una de sus comunas en el titular, el medio o el resumen.
+BING_EXIGE_MARCADOR = True
+
 ARCHIVO_HISTORIAL = "historial.txt"
 DIAS_HISTORIAL = 90          # entradas más antiguas se podan
 MAX_ANTIGUEDAD_DIAS = 3      # ignora noticias más viejas que esto
@@ -240,6 +265,7 @@ def parsear_feed(contenido):
         except (TypeError, ValueError):
             fecha = None
         noticias.append({
+            "origen": "bing" if "bing.com/news" in _texto(item, "link") else "",
             "titulo": titular,
             "titulo_completo": titulo_completo,
             "fuente": fuente,
@@ -285,6 +311,24 @@ def pasa_filtro(noticia, filtro):
     return any(p in texto for p in filtro)
 
 
+def _contiene(texto, palabras):
+    """True si alguna palabra o frase aparece completa en el texto normalizado."""
+    return any(re.search(rf"\b{re.escape(p)}\b", texto) for p in palabras)
+
+
+def es_de_la_region(noticia):
+    """Descarta notas de otras regiones y resultados sueltos de Bing."""
+    cabecera = normalizar(noticia["titulo"] + " " + noticia["fuente"])
+    completo = normalizar(cabecera + " " + noticia.get("descripcion", ""))
+    if _contiene(cabecera, MARCADORES_LOS_LAGOS):
+        return True
+    if _contiene(cabecera, OTRAS_REGIONES):
+        return False
+    if BING_EXIGE_MARCADOR and noticia.get("origen") == "bing":
+        return _contiene(completo, MARCADORES_LOS_LAGOS)
+    return True
+
+
 def seleccionar_nuevas(noticias, historial, filtro, titulos_vistos):
     """Filtra por antigüedad, relevancia, historial y duplicados entre medios.
     titulos_vistos: lista de títulos normalizados ya aceptados en esta ejecución."""
@@ -295,7 +339,7 @@ def seleccionar_nuevas(noticias, historial, filtro, titulos_vistos):
             continue
         if n["guid"] in historial or clave_titulo(n["titulo_completo"]) in historial:
             continue
-        if not pasa_filtro(n, filtro):
+        if not pasa_filtro(n, filtro) or not es_de_la_region(n):
             continue
         norm = normalizar(n["titulo"])
         if any(difflib.SequenceMatcher(None, norm, v).ratio() >= UMBRAL_SIMILITUD
