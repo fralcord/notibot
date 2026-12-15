@@ -79,12 +79,13 @@ class TestFuentesNuevas(unittest.TestCase):
         self.assertEqual(n[1]["fuente"], "Periodico El Insular")
 
     def test_feed_directo_filtra_por_descripcion(self):
+        fecha = format_datetime(AHORA).encode()
         xml = (b'<rss><channel>'
                b'<item><title>Obras en la costanera</title><link>l1</link><guid>g1</guid>'
-               b'<pubDate>Sun, 29 Nov 2026 10:00:00 GMT</pubDate>'
+               b'<pubDate>' + fecha + b'</pubDate>'
                b'<description>&lt;p&gt;Financiadas por el Gobierno Regional con recursos FNDR&lt;/p&gt;</description></item>'
                b'<item><title>Partido de f\xc3\xbatbol</title><link>l2</link><guid>g2</guid>'
-               b'<pubDate>Sun, 29 Nov 2026 10:00:00 GMT</pubDate><description>Resultado</description></item>'
+               b'<pubDate>' + fecha + b'</pubDate><description>Resultado</description></item>'
                b'</channel></rss>')
         n = bot.seleccionar_nuevas(bot.parsear_feed(xml), {}, bot.FILTRO_DIRECTOS, [])
         self.assertEqual([x["guid"] for x in n], ["g1"])
@@ -94,6 +95,34 @@ class TestFuentesNuevas(unittest.TestCase):
         self.assertEqual(g[-1][0], bot.NOMBRE_DIRECTOS)
         self.assertTrue(any("bing.com" in u for _, urls, _ in g for u in urls))
 
+
+
+class TestFiltroRegional(unittest.TestCase):
+    def n(self, titulo, fuente="", descripcion="", origen=""):
+        return {"titulo": titulo, "fuente": fuente, "descripcion": descripcion, "origen": origen}
+
+    def test_descarta_otras_regiones(self):
+        for t in ["Gobierno Regional de Los Ríos impulsa participación ciudadana",
+                  "Bomberos de Valdivia y Lanco contarán con nuevo equipamiento",
+                  "Cuvertino cambiará jefaturas del gabinete regional",
+                  "Copiapó reunirá a atletas de nueve regiones"]:
+            self.assertFalse(bot.es_de_la_region(self.n(t)), t)
+
+    def test_mantiene_los_lagos(self):
+        for t in ["CORE de Los Lagos aprobó proyecto del gimnasio de Casma",
+                  "Calle Chillán de Rahue llega al 97% de avance",
+                  "UACh lanza proyecto contra el caligus en Los Lagos",
+                  "Gobierno Regional anuncia hasta $19.200 millones para empleos"]:
+            self.assertTrue(bot.es_de_la_region(self.n(t)), t)
+
+    def test_maule_no_confunde_maullin(self):
+        self.assertTrue(bot.es_de_la_region(self.n("Inauguran posta en Maullín")))
+
+    def test_bing_exige_marcador(self):
+        self.assertFalse(bot.es_de_la_region(
+            self.n("Citación a asamblea del Colegio de Contadores", origen="bing")))
+        self.assertTrue(bot.es_de_la_region(
+            self.n("Gobernador anuncia fondos", descripcion="En Puerto Montt...", origen="bing")))
 
 if __name__ == "__main__":
     unittest.main()
