@@ -1,4 +1,7 @@
+import base64
+import json
 import unittest
+import urllib.parse
 from datetime import datetime, timezone, timedelta
 from email.utils import format_datetime
 
@@ -79,12 +82,13 @@ class TestFuentesNuevas(unittest.TestCase):
         self.assertEqual(n[1]["fuente"], "Periodico El Insular")
 
     def test_feed_directo_filtra_por_descripcion(self):
+        f = format_datetime(AHORA).encode()
         xml = (b'<rss><channel>'
                b'<item><title>Obras en la costanera</title><link>l1</link><guid>g1</guid>'
-               b'<pubDate>Sun, 29 Nov 2026 10:00:00 GMT</pubDate>'
+               b'<pubDate>' + f + b'</pubDate>'
                b'<description>&lt;p&gt;Financiadas por el Gobierno Regional con recursos FNDR&lt;/p&gt;</description></item>'
                b'<item><title>Partido de f\xc3\xbatbol</title><link>l2</link><guid>g2</guid>'
-               b'<pubDate>Sun, 29 Nov 2026 10:00:00 GMT</pubDate><description>Resultado</description></item>'
+               b'<pubDate>' + f + b'</pubDate><description>Resultado</description></item>'
                b'</channel></rss>')
         n = bot.seleccionar_nuevas(bot.parsear_feed(xml), {}, bot.FILTRO_DIRECTOS, [])
         self.assertEqual([x["guid"] for x in n], ["g1"])
@@ -93,6 +97,53 @@ class TestFuentesNuevas(unittest.TestCase):
         g = bot.grupos_de_busqueda()
         self.assertEqual(g[-1][0], bot.NOMBRE_DIRECTOS)
         self.assertTrue(any("bing.com" in u for _, urls, _ in g for u in urls))
+
+
+class _Resp:
+    def __init__(self, status, text):
+        self.status_code, self.text = status, text
+
+
+class TestResolverEnlace(unittest.TestCase):
+    ENLACE = "https://news.google.com/rss/articles/CBMiAU_yqLtest123?oc=5"
+
+    def setUp(self):
+        self._get, self._post = bot.requests.get, bot.requests.post
+
+    def tearDown(self):
+        bot.requests.get, bot.requests.post = self._get, self._post
+
+    def test_no_google_queda_igual(self):
+        self.assertEqual(bot.resolver_enlace("https://elinsular.cl/x"), "https://elinsular.cl/x")
+
+    def test_batchexecute(self):
+        bot.requests.get = lambda *a, **k: _Resp(
+            200, '<c-wiz><div data-n-a-sg="FIRMA" data-n-a-ts="1765000000"></div></c-wiz>')
+        enviado = {}
+
+        def post(url, data=None, **k):
+            enviado["data"] = data
+            interno = json.dumps(["garturlres", "https://medio.cl/nota", 1])
+            return _Resp(200, ")]}'\n\n" + json.dumps([["wrb.fr", "Fbv4je", interno]]) + "\n\n")
+        bot.requests.post = post
+        self.assertEqual(bot.resolver_enlace(self.ENLACE), "https://medio.cl/nota")
+        self.assertIn("FIRMA", urllib.parse.unquote(enviado["data"]))
+
+    def test_falla_devuelve_original(self):
+        bot.requests.get = lambda *a, **k: _Resp(429, "sorry")
+        self.assertEqual(bot.resolver_enlace(self.ENLACE), self.ENLACE)
+
+    def test_excepcion_devuelve_original(self):
+        def boom(*a, **k):
+            raise bot.requests.ConnectionError("sin red")
+        bot.requests.get = boom
+        self.assertEqual(bot.resolver_enlace(self.ENLACE), self.ENLACE)
+
+    def test_formato_antiguo_base64(self):
+        crudo = b"\x08\x13\x22\x1bhttps://medio.cl/vieja-nota\xd2\x01\x00"
+        id_art = base64.urlsafe_b64encode(crudo).decode().rstrip("=")
+        enlace = f"https://news.google.com/rss/articles/{id_art}"
+        self.assertEqual(bot.resolver_enlace(enlace), "https://medio.cl/vieja-nota")
 
 
 if __name__ == "__main__":

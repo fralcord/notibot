@@ -1,5 +1,8 @@
+import base64
+import binascii
 import difflib
 import html
+import json
 import os
 import re
 import time
@@ -264,6 +267,82 @@ def url_bing(consulta):
     return f"https://www.bing.com/news/search?q={q}&format=rss&cc=CL&setlang=es"
 
 
+# ---------- Enlaces reales de Google News ----------
+# Los <link> de Google News apuntan a news.google.com/rss/articles/CBMi...
+# Al abrirlos desde Telegram, Google suele responder "We're sorry... automated
+# queries". Por eso, antes de enviar, se resuelve la URL original del medio.
+# Si la resolución falla, se envía el enlace de Google como antes.
+_RE_ID_GOOGLE = re.compile(r"news\.google\.com/(?:rss/)?articles/([A-Za-z0-9_\-]+)")
+_URL_BATCH = "https://news.google.com/_/DotsSplashUi/data/batchexecute"
+
+
+def _id_google(enlace):
+    m = _RE_ID_GOOGLE.search(enlace or "")
+    return m.group(1) if m else None
+
+
+def _decodificar_base64(id_art):
+    """Formato antiguo: la URL viene dentro del ID en base64."""
+    try:
+        crudo = base64.urlsafe_b64decode(id_art + "=" * (-len(id_art) % 4))
+    except (ValueError, binascii.Error):
+        return None
+    m = re.search(rb"https?://[\x21-\x7e]+", crudo)
+    if not m or b"AU_yqL" in crudo[:12]:
+        return None
+    return m.group(0).decode("ascii", "ignore")
+
+
+def _decodificar_batchexecute(id_art):
+    """Formato actual: pide firma y timestamp a la página del artículo y luego
+    la URL al endpoint interno batchexecute."""
+    r = requests.get(f"https://news.google.com/rss/articles/{id_art}",
+                     headers=HEADERS, timeout=10)
+    if r.status_code != 200:
+        return None
+    sg = re.search(r'data-n-a-sg="([^"]+)"', r.text)
+    ts = re.search(r'data-n-a-ts="([^"]+)"', r.text)
+    if not sg or not ts:
+        return None
+    interno = (
+        '["garturlreq",[["X","X",["X","X"],null,null,1,1,"US:en",null,1,null,null,'
+        'null,null,null,0,1],"X","X",1,[1,1,1],1,1,null,0,0,null,0],'
+        f'"{id_art}",{ts.group(1)},"{sg.group(1)}"]'
+    )
+    payload = "f.req=" + urllib.parse.quote(json.dumps([[["Fbv4je", interno]]]))
+    r = requests.post(
+        _URL_BATCH, data=payload, timeout=10,
+        headers={**HEADERS,
+                 "Content-Type": "application/x-www-form-urlencoded;charset=UTF-8"},
+    )
+    if r.status_code != 200:
+        return None
+    for bloque in r.text.split("\n\n")[1:]:
+        try:
+            datos = json.loads(bloque)
+            url = json.loads(datos[0][2])[1]
+        except (ValueError, TypeError, IndexError, KeyError):
+            continue
+        if isinstance(url, str) and url.startswith("http"):
+            return url
+    return None
+
+
+def resolver_enlace(enlace):
+    """Devuelve la URL del medio para un enlace de Google News; si no se puede,
+    devuelve el enlace original."""
+    id_art = _id_google(enlace)
+    if not id_art:
+        return enlace
+    try:
+        return (_decodificar_base64(id_art)
+                or _decodificar_batchexecute(id_art)
+                or enlace)
+    except (requests.RequestException, ValueError) as e:
+        print(f"[AVISO] No se pudo resolver enlace de Google News: {e}")
+        return enlace
+
+
 def descargar_feed(url):
     for intento in range(3):
         try:
@@ -354,7 +433,12 @@ def main():
             continue
 
         # Lo que excede el máximo no se marca: saldrá en la próxima ejecución.
-        for texto, incluidas in armar_mensajes(nombre, nuevas[:MAX_POR_MENSAJE]):
+        a_enviar = nuevas[:MAX_POR_MENSAJE]
+        for n in a_enviar:
+            if _id_google(n["enlace"]):
+                n["enlace"] = resolver_enlace(n["enlace"])
+                time.sleep(0.5)
+        for texto, incluidas in armar_mensajes(nombre, a_enviar):
             if enviar_telegram(texto):
                 for n in incluidas:
                     historial[n["guid"]] = hoy
