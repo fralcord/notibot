@@ -56,9 +56,20 @@ CONSULTAS = [
         "nombre": "Inversión pública y Subdere",
         "q": '("inversión pública" OR "Subdere" OR "Dipres") "Los Lagos" when:3d',
         # Consulta amplia: exigir que el titular sea de la región.
-        "filtro": ["los lagos", "puerto montt", "osorno", "chiloe", "llanquihue",
-                   "palena", "castro", "puerto varas", "ancud", "quellon", "chaiten"],
+        "filtro": "REGION",
     },
+]
+
+# Palabras (sin tildes, minúsculas) que ubican una noticia en la región.
+# Bing ignora las comillas y trae notas de otros gobiernos regionales (p. ej.
+# Santiago), así que TODO resultado de Bing debe mencionar alguna de estas.
+FILTRO_REGION = [
+    "los lagos", "gore", "chiloe", "llanquihue", "palena",
+    "puerto montt", "calbuco", "cochamo", "fresia", "frutillar", "los muermos",
+    "maullin", "puerto varas", "castro", "ancud", "chonchi",
+    "curaco de velez", "dalcahue", "puqueldon", "queilen", "quellon", "quemchi",
+    "quinchao", "osorno", "puerto octay", "purranque", "puyehue",
+    "san juan de la costa", "chaiten", "futaleufu", "hualaihue",
 ]
 
 # RSS directos de medios regionales (verificados). Son feeds generales, por eso
@@ -245,6 +256,7 @@ def parsear_feed(contenido):
         noticias.append({
             "titulo": titular,
             "titulo_completo": titulo_completo,
+            "bing": "bing.com/news" in _texto(item, "link"),
             "fuente": fuente,
             "descripcion": descripcion[:400],
             "enlace": enlace,
@@ -359,6 +371,8 @@ def descargar_feed(url):
 def pasa_filtro(noticia, filtro):
     if not filtro:
         return True
+    if filtro == "REGION":
+        filtro = FILTRO_REGION
     texto = normalizar(noticia["titulo"] + " " + noticia["fuente"] + " "
                        + noticia.get("descripcion", ""))
     return any(p in texto for p in filtro)
@@ -375,6 +389,8 @@ def seleccionar_nuevas(noticias, historial, filtro, titulos_vistos):
         if n["guid"] in historial or clave_titulo(n["titulo_completo"]) in historial:
             continue
         if not pasa_filtro(n, filtro):
+            continue
+        if n.get("bing") and not pasa_filtro(n, FILTRO_REGION):
             continue
         norm = normalizar(n["titulo"])
         if any(difflib.SequenceMatcher(None, norm, v).ratio() >= UMBRAL_SIMILITUD

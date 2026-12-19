@@ -93,6 +93,19 @@ class TestFuentesNuevas(unittest.TestCase):
         n = bot.seleccionar_nuevas(bot.parsear_feed(xml), {}, bot.FILTRO_DIRECTOS, [])
         self.assertEqual([x["guid"] for x in n], ["g1"])
 
+    def test_bing_fuera_de_region_se_descarta(self):
+        f = format_datetime(AHORA).encode()
+        xml = (b'<rss><channel>'
+               b'<item><title>Orrego solicita alerta sanitaria tras vertimiento de Los Bronces</title>'
+               b'<link>http://www.bing.com/news/apiclick.aspx?url=https%3a%2f%2fwww.pauta.cl%2fa</link>'
+               b'<pubDate>' + f + b'</pubDate><description>El gobernador regional de Santiago pide medidas</description></item>'
+               b'<item><title>Inician obras en Frutillar</title>'
+               b'<link>http://www.bing.com/news/apiclick.aspx?url=https%3a%2f%2fx.cl%2fb</link>'
+               b'<pubDate>' + f + b'</pubDate><description>Con fondos del Gobierno Regional</description></item>'
+               b'</channel></rss>')
+        n = bot.seleccionar_nuevas(bot.parsear_feed(xml), {}, None, [])
+        self.assertEqual([x["enlace"] for x in n], ["https://x.cl/b"])
+
     def test_grupos_incluyen_bing_y_directos(self):
         g = bot.grupos_de_busqueda()
         self.assertEqual(g[-1][0], bot.NOMBRE_DIRECTOS)
