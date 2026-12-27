@@ -990,3 +990,5 @@ https://www.radiosago.cl/declaran-alerta-amarilla-en-puerto-montt-por-corte-de-a
 t:declaran alerta amarilla en puerto montt por corte de agua que afecta a mas de 8 600 personas en sector la vara y sendas	2026-12-27
 https://www.cooperativa.cl/noticias/pais/region-de-los-lagos/puerto-montt-instalan-abastecimiento-suplementario-de-agua-potable/2026-12-26/140018.html	2026-12-27
 t:puerto montt  instalan abastecimiento suplementario de agua potable rural tras falla en sistema	2026-12-27
+https://www.t13.cl/noticia/nacional/mas-8600-personas-llevan-tres-dias-sin-agua-potable-puerto-montt-corte-podria-e-26-12-2026	2026-12-27
+t:mas de 8 600 personas llevan tres dias sin agua potable en puerto montt  corte podria extenderse hasta 12 dias	2026-12-27
