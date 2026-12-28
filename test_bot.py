@@ -159,5 +159,32 @@ class TestResolverEnlace(unittest.TestCase):
         self.assertEqual(bot.resolver_enlace(enlace), "https://medio.cl/vieja-nota")
 
 
+class TestOtrasRegiones(unittest.TestCase):
+    def otra(self, titulo, fuente=""):
+        return bot.es_de_otra_region({"titulo": titulo, "fuente": fuente})
+
+    def test_descarta_otras_regiones(self):
+        for t in ["Gobernador de La Araucanía, René Saffirio, condena ataque a Cuba",
+                  "Verano, cultura y prevención en salud: seis comunas de Los Ríos reciben fondos del GORE",
+                  "Datos desactualizados: autoridad del GORE de Santiago cuestiona información",
+                  "Hospital de Valdivia proyecta unidad de psiquiatría infantil"]:
+            self.assertTrue(self.otra(t), t)
+
+    def test_mantiene_los_lagos(self):
+        for t in ["Los Lagos y Los Ríos firman convenio",
+                  "Calle Chillán de Rahue llega al 97% de avance",
+                  "Inspeccionan obras de calle Chillán, que registra 97% de avance",
+                  "Inauguran posta en Maullín",
+                  "Gobierno Regional anuncia fondos para empleos"]:
+            self.assertFalse(self.otra(t), t)
+
+    def test_google_tambien_se_filtra(self):
+        f = format_datetime(AHORA).encode()
+        xml = ('<rss><channel><item><title>Gobernador de La Araucanía condena ataque a Cuba - ELGONG.CL</title>'
+               '<link>https://news.google.com/rss/articles/x</link><pubDate>'.encode() + f +
+               b'</pubDate></item></channel></rss>')
+        self.assertEqual(bot.seleccionar_nuevas(bot.parsear_feed(xml), {}, None, []), [])
+
+
 if __name__ == "__main__":
     unittest.main()

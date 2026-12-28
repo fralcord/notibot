@@ -64,12 +64,28 @@ CONSULTAS = [
 # Bing ignora las comillas y trae notas de otros gobiernos regionales (p. ej.
 # Santiago), así que TODO resultado de Bing debe mencionar alguna de estas.
 FILTRO_REGION = [
-    "los lagos", "gore", "chiloe", "llanquihue", "palena",
+    "los lagos", "chiloe", "llanquihue", "palena", "rahue", "achao",
+    "entre lagos", "contao", "alejandro santana", "gobernador santana",
     "puerto montt", "calbuco", "cochamo", "fresia", "frutillar", "los muermos",
     "maullin", "puerto varas", "castro", "ancud", "chonchi",
     "curaco de velez", "dalcahue", "puqueldon", "queilen", "quellon", "quemchi",
     "quinchao", "osorno", "puerto octay", "purranque", "puyehue",
     "san juan de la costa", "chaiten", "futaleufu", "hualaihue",
+]
+
+# Si el titular o el medio nombran otra región (o su gobernador) y ningún lugar
+# de FILTRO_REGION, la nota se descarta, venga de Google, Bing o un feed directo.
+# Google busca "Los Lagos" en toda la página, no solo en el titular.
+OTRAS_REGIONES = [
+    "arica", "parinacota", "tarapaca", "iquique", "antofagasta", "calama",
+    "atacama", "copiapo", "coquimbo", "la serena", "valparaiso", "vina del mar",
+    "region metropolitana", "la rm", "gore metropolitano", "gore de santiago",
+    "gore santiago", "gobernador de santiago", "o higgins", "rancagua",
+    "maule", "talca", "nuble", "biobio", "bio bio", "concepcion",
+    "araucania", "temuco", "los rios", "valdivia", "lanco", "panguipulli",
+    "aysen", "coyhaique", "magallanes", "punta arenas",
+    "orrego", "mundaca", "giacaman", "saffirio", "cuvertino", "crisostomo",
+    "jorge flies", "marcelo santana", "alvarez salamanca",
 ]
 
 # RSS directos de medios regionales (verificados). Son feeds generales, por eso
@@ -368,6 +384,16 @@ def descargar_feed(url):
     return None
 
 
+def _contiene(texto, palabras):
+    """True si alguna palabra o frase aparece completa ("maule" no es "maullin")."""
+    return any(re.search(rf"\b{re.escape(p)}\b", texto) for p in palabras)
+
+
+def es_de_otra_region(noticia):
+    cabecera = normalizar(noticia["titulo"] + " " + noticia["fuente"])
+    return _contiene(cabecera, OTRAS_REGIONES) and not _contiene(cabecera, FILTRO_REGION)
+
+
 def pasa_filtro(noticia, filtro):
     if not filtro:
         return True
@@ -389,6 +415,8 @@ def seleccionar_nuevas(noticias, historial, filtro, titulos_vistos):
         if n["guid"] in historial or clave_titulo(n["titulo_completo"]) in historial:
             continue
         if not pasa_filtro(n, filtro):
+            continue
+        if es_de_otra_region(n):
             continue
         if n.get("bing") and not pasa_filtro(n, FILTRO_REGION):
             continue
