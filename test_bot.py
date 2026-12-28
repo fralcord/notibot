@@ -178,6 +178,18 @@ class TestOtrasRegiones(unittest.TestCase):
                   "Gobierno Regional anuncia fondos para empleos"]:
             self.assertFalse(self.otra(t), t)
 
+    def test_descarta_por_comuna_o_medio(self):
+        self.assertTrue(self.otra("Alto Hospicio: proponen multas de hasta 500 UTM"))
+        self.assertTrue(self.otra("Gobernador regional anuncia fondos", "Radio Paulina"))
+        self.assertTrue(self.otra(
+            "Tarapacá cuarta región con más trabajadores del comercio enviados a casa"))
+
+    def test_no_descarta_de_mas(self):
+        self.assertFalse(self.otra("Vecinos de Pucón visitan Puerto Varas"))
+        self.assertFalse(self.otra("Puerto Montt recibe fondos", "Radio Paulina"))
+        self.assertFalse(self.otra("Gobierno Regional entrega fondos", "Radio Bío Bío"))
+        self.assertFalse(self.otra("Trabajadores enviados a casa en Navidad"))
+
     def test_google_tambien_se_filtra(self):
         f = format_datetime(AHORA).encode()
         xml = ('<rss><channel><item><title>Gobernador de La Araucanía condena ataque a Cuba - ELGONG.CL</title>'

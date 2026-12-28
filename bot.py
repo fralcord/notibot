@@ -88,6 +88,43 @@ OTRAS_REGIONES = [
     "jorge flies", "marcelo santana", "alvarez salamanca",
 ]
 
+# Comunas de otras regiones: muchos titulares nombran la comuna y no la región
+# ("Alto Hospicio: proponen multas..."). Se omiten a propósito las que también son
+# palabras, apellidos o calles comunes (Navidad, Corral, Victoria, Chillán, etc.).
+COMUNAS_OTRAS_REGIONES = [
+    # Norte
+    "alto hospicio", "pozo almonte", "huara", "putre",
+    "tocopilla", "mejillones", "taltal", "san pedro de atacama", "sierra gorda",
+    "vallenar", "chanaral", "tierra amarilla", "huasco",
+    "diego de almagro", "illapel", "los vilos", "andacollo",
+    "monte patria", "combarbala",
+    # Centro
+    "quilpue", "villa alemana", "quillota", "la calera", "limache", "olmue",
+    "concon", "puchuncavi", "san felipe", "la ligua",
+    "petorca", "isla de pascua", "rapa nui", "puente alto", "la pintana",
+    "pudahuel", "quilicura", "penalolen", "lo barnechea", "huechuraba",
+    "melipilla", "talagante", "machali", "rengo", "pichilemu",
+    "san vicente de tagua tagua", "curico", "cauquenes",
+    "parral",
+    # Sur
+    "quirihue", "coihueco", "chillan viejo", "talcahuano",
+    "hualpen", "chiguayante", "curanilahue", "lebu",
+    "tirua", "mulchen", "angol", "collipulli",
+    "villarrica", "pucon", "padre las casas", "nueva imperial",
+    "loncoche", "pitrufquen", "curacautin", "lonquimay", "carahue",
+    "rio bueno", "paillaco", "futrono", "lago ranco", "mafil", "mariquina",
+    # Austral
+    "puerto aysen", "chile chico", "puerto natales",
+    "tierra del fuego", "cabo de hornos",
+]
+# Medios locales de otras regiones cuyo nombre no delata la región.
+MEDIOS_OTRAS_REGIONES = [
+    "radio paulina", "el longino", "edicion cero", "el morrocotudo",
+    "el nortero", "el observatodo", "el ovallino", "el rancaguino",
+    "el tipografo", "el amaule", "la discusion", "tiempo21",
+    "el divisadero", "la prensa austral", "el pinguino",
+]
+
 # RSS directos de medios regionales (verificados). Son feeds generales, por eso
 # se filtran por palabras clave (sin tildes, minúsculas) en título y resumen.
 # Para agregar otro medio basta una línea nueva en esta lista.
@@ -390,8 +427,15 @@ def _contiene(texto, palabras):
 
 
 def es_de_otra_region(noticia):
-    cabecera = normalizar(noticia["titulo"] + " " + noticia["fuente"])
-    return _contiene(cabecera, OTRAS_REGIONES) and not _contiene(cabecera, FILTRO_REGION)
+    titulo, fuente = normalizar(noticia["titulo"]), normalizar(noticia["fuente"])
+    # Radio Bío Bío es un medio nacional, no una señal de la Región del Biobío.
+    fuente = re.sub(r"\bradio bio ?bio\b", "", fuente)
+    cabecera = f"{titulo} {fuente}"
+    if _contiene(cabecera, FILTRO_REGION):
+        return False
+    return (_contiene(cabecera, OTRAS_REGIONES)
+            or _contiene(titulo, COMUNAS_OTRAS_REGIONES)
+            or _contiene(fuente, MEDIOS_OTRAS_REGIONES))
 
 
 def pasa_filtro(noticia, filtro):
